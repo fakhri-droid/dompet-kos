@@ -14,13 +14,20 @@ export async function POST(req) {
     }
 
     const prompt = `
-      Kamu adalah asisten pencatat keuangan anak kos yang teliti.
-      Tugasmu mengekstrak semua transaksi keuangan dari pesan user: "${userMessage}".
-      
-      Aturan penting:
-      - Jika dalam satu kalimat ada lebih dari satu transaksi (contoh: "beli galon 20rb dan nasi padang 15rb"), pisahkan menjadi beberapa item dalam array.
-      - Ubah singkatan nominal menjadi angka murni: "rb" atau "k" = ribuan (x1000), "jt" = jutaan (x1000000). Contoh: "1,5jt" menjadi 1500000.
-      - Tentukan apakah itu "Pemasukan" (kiriman ortu, gaji, bonus, jual barang) atau "Pengeluaran" (beli sesuatu, bayar tagihan, jajan).
+      Kamu adalah asisten pencatat keuangan anak kos yang cerdas.
+      Analisis pesan user berikut: "${userMessage}".
+
+      Tentukan apakah user ingin:
+      1. "add": Mencatat pemasukan atau pengeluaran baru (contoh: "Beli galon 20rb", "Dapet transferan 1,5jt").
+      2. "delete": Menghapus atau membatalkan transaksi yang sudah tercatat (contoh: "Hapus transaksi terakhir", "Batalkan beli galon tadi", "Hapus catatan nasi padang").
+
+      Aturan jika action = "add":
+      - Ekstrak semua transaksi ke array "transactions". Jika ada lebih dari satu, pisahkan.
+      - Ubah singkatan nominal menjadi angka murni: "rb" atau "k" = ribuan (x1000), "jt" = jutaan (x1000000).
+
+      Aturan jika action = "delete":
+      - Isi "deleteKeyword" dengan kata kunci nama barang/transaksi yang ingin dihapus (misal: "galon", "nasi padang").
+      - Jika user hanya bilang "hapus transaksi terakhir" atau "batalkan yang barusan" tanpa menyebut nama barang, kosongkan "deleteKeyword" (string kosong "").
     `;
 
     const response = await ai.models.generateContent({
@@ -31,6 +38,15 @@ export async function POST(req) {
         responseSchema: {
           type: Type.OBJECT,
           properties: {
+            action: {
+              type: Type.STRING,
+              enum: ["add", "delete"],
+              description: "Jenis aksi: menambah atau menghapus transaksi"
+            },
+            deleteKeyword: {
+              type: Type.STRING,
+              description: "Kata kunci transaksi yang akan dihapus (kosongkan jika menghapus transaksi terakhir)"
+            },
             transactions: {
               type: Type.ARRAY,
               items: {
@@ -53,36 +69,22 @@ export async function POST(req) {
                     ]
                   },
                   deskripsi: {
-                    type: Type.STRING,
-                    description: "Keterangan singkat transaksi, huruf awal kapital"
+                    type: Type.STRING
                   },
                   nominal: {
-                    type: Type.NUMBER,
-                    description: "Nominal uang dalam angka bulat"
+                    type: Type.NUMBER
                   }
                 },
                 required: ["tipe", "kategori", "deskripsi", "nominal"]
               }
             }
           },
-          required: ["transactions"]
+          required: ["action"]
         }
       }
     });
 
     const parsedData = JSON.parse(response.text);
-
-    const sheetResponse = await fetch(GOOGLE_SHEETS_WEBHOOK_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(parsedData)
-    });
-
-    const sheetResult = await sheetResponse.json();
-
-    if (sheetResult.status !== "success") {
-      throw new Error(sheetResult.message || "Gagal menyimpan ke Google Sheets");
-    }
 
     const formatRupiah = (angka) => {
       return new Intl.NumberFormat("id-ID", {
@@ -91,6 +93,55 @@ export async function POST(req) {
         maximumFractionDigits: 0
       }).format(angka);
     };
+
+    // ==========================================
+    // JALUR 1: PROSES HAPUS TRANSAKSI
+    // ==========================================
+    if (parsedData.action === "delete") {
+      const sheetResponse = await fetch(GOOGLE_SHEETS_WEBHOOK_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "delete",
+          keyword: parsedData.deleteKeyword || ""
+        })
+      });
+
+      const sheetResult = await sheetResponse.json();
+
+      if (sheetResult.status === "not_found") {
+        return NextResponse.json({ reply: `⚠️ ${sheetResult.message}` });
+      }
+
+      if (sheetResult.status !== "deleted") {
+        throw new Error(sheetResult.message || "Gagal menghapus data");
+      }
+
+      const item = sheetResult.deleted_item;
+      const replyDelete =
+        `🗑️ Berhasil dihapus: ${item.tipe} ${formatRupiah(item.nominal)} [${item.kategori} - ${item.deskripsi}].\n\n` +
+        `💰 Sisa saldo bulan ini: ${formatRupiah(sheetResult.sisa_saldo)}`;
+
+      return NextResponse.json({ reply: replyDelete });
+    }
+
+    // ==========================================
+    // JALUR 2: PROSES TAMBAH TRANSAKSI BARU
+    // ==========================================
+    const sheetResponse = await fetch(GOOGLE_SHEETS_WEBHOOK_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "add",
+        transactions: parsedData.transactions
+      })
+    });
+
+    const sheetResult = await sheetResponse.json();
+
+    if (sheetResult.status !== "success") {
+      throw new Error(sheetResult.message || "Gagal menyimpan ke Google Sheets");
+    }
 
     const daftarTercatat = parsedData.transactions
       .map(
@@ -106,7 +157,7 @@ export async function POST(req) {
   } catch (error) {
     console.error("Detail Error:", error);
     return NextResponse.json(
-      { reply: "❌ Gagal mencatat transaksi. Pastikan format pesan jelas dan koneksi internet stabil." },
+      { reply: "❌ Gagal memproses permintaan. Pastikan format pesan jelas dan koneksi internet stabil." },
       { status: 500 }
     );
   }
