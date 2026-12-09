@@ -4,6 +4,28 @@ import { NextResponse } from "next/server";
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 const GOOGLE_SHEETS_WEBHOOK_URL = process.env.GOOGLE_SHEETS_WEBHOOK_URL;
 
+// ==========================================
+// 1. AMBIL RIWAYAT CHAT & SALDO SAAT WEB DIBUKA
+// ==========================================
+export async function GET() {
+  try {
+    const sheetResponse = await fetch(GOOGLE_SHEETS_WEBHOOK_URL, {
+      method: "GET",
+      cache: "no-store"
+    });
+    const result = await sheetResponse.json();
+    return NextResponse.json(result);
+  } catch (error) {
+    return NextResponse.json(
+      { status: "error", message: "Gagal memuat riwayat dari Google Sheets" },
+      { status: 500 }
+    );
+  }
+}
+
+// ==========================================
+// 2. PROSES TAMBAH ATAU HAPUS TRANSAKSI DARI CHAT
+// ==========================================
 export async function POST(req) {
   try {
     const body = await req.json();
@@ -19,15 +41,16 @@ export async function POST(req) {
 
       Tentukan apakah user ingin:
       1. "add": Mencatat pemasukan atau pengeluaran baru (contoh: "Beli galon 20rb", "Dapet transferan 1,5jt").
-      2. "delete": Menghapus atau membatalkan transaksi yang sudah tercatat (contoh: "Hapus transaksi terakhir", "Batalkan beli galon tadi", "Hapus catatan nasi padang").
+      2. "delete": Menghapus atau membatalkan transaksi yang sudah tercatat (contoh: "Hapus transaksi terakhir", "Batalkan beli galon tadi", "Hapus yang 1,5jt").
 
       Aturan jika action = "add":
       - Ekstrak semua transaksi ke array "transactions". Jika ada lebih dari satu, pisahkan.
       - Ubah singkatan nominal menjadi angka murni: "rb" atau "k" = ribuan (x1000), "jt" = jutaan (x1000000).
 
       Aturan jika action = "delete":
-      - Isi "deleteKeyword" dengan kata kunci nama barang/transaksi yang ingin dihapus (misal: "galon", "nasi padang").
-      - Jika user hanya bilang "hapus transaksi terakhir" atau "batalkan yang barusan" tanpa menyebut nama barang, kosongkan "deleteKeyword" (string kosong "").
+      - Isi "deleteKeyword" dengan kata kunci nama barang/transaksi (misal: "galon", "transferan").
+      - Jika user menyebut nominal uang (misal: "hapus yang 1,5jt" atau "hapus 20rb"), ubah nominal tersebut menjadi angka murni dalam bentuk teks (misal: "1500000" atau "20000").
+      - Jika user hanya bilang "hapus transaksi terakhir" atau "batalkan yang barusan", kosongkan "deleteKeyword" (string kosong "").
     `;
 
     const response = await ai.models.generateContent({
@@ -45,7 +68,7 @@ export async function POST(req) {
             },
             deleteKeyword: {
               type: Type.STRING,
-              description: "Kata kunci transaksi yang akan dihapus (kosongkan jika menghapus transaksi terakhir)"
+              description: "Kata kunci atau nominal angka transaksi yang akan dihapus (kosongkan jika menghapus transaksi terakhir)"
             },
             transactions: {
               type: Type.ARRAY,
@@ -94,9 +117,7 @@ export async function POST(req) {
       }).format(angka);
     };
 
-    // ==========================================
     // JALUR 1: PROSES HAPUS TRANSAKSI
-    // ==========================================
     if (parsedData.action === "delete") {
       const sheetResponse = await fetch(GOOGLE_SHEETS_WEBHOOK_URL, {
         method: "POST",
@@ -125,9 +146,7 @@ export async function POST(req) {
       return NextResponse.json({ reply: replyDelete });
     }
 
-    // ==========================================
     // JALUR 2: PROSES TAMBAH TRANSAKSI BARU
-    // ==========================================
     const sheetResponse = await fetch(GOOGLE_SHEETS_WEBHOOK_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
